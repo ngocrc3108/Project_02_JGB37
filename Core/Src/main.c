@@ -118,6 +118,14 @@ int main(void)
   /* USER CODE BEGIN WHILE */
   while (1)
   {
+  	//handle interrupt for left wheel
+  	encoder_interrupt_handler(&pid_loop_left.encoder);
+  	pid_loop_handler(&pid_loop_left);
+
+  	//handle interrupt for right wheel
+  	encoder_interrupt_handler(&pid_loop_right.encoder);
+  	pid_loop_handler(&pid_loop_right);
+  	HAL_Delay(1000 / 30);
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
