@@ -9,6 +9,22 @@
 #include "motor_controller.h"
 #include "usbd_cdc_if.h"
 
+static ComStatus_t com_write_velocity_service(uint8_t* data);
+static ComStatus_t com_read_encoder_service();
+static ComStatus_t com_out_of_service();
+
+/* Since directly updating pid_loop.target_speed in ISR is not safe, this buffer is used to store the value and later user can request to update
+ * target_speeds in an ISR safe context (all interrupts are disabled)
+ * {left, right}
+*/
+static double target_speeds[2];
+
+void com_init()
+{
+	target_speeds[0] = 0;
+	target_speeds[1] = 0;
+}
+
 ComStatus_t com_handler(uint8_t* data, uint32_t len)
 {
 	ComStatus_t status = COM_STATUS_OK;
@@ -23,33 +39,13 @@ ComStatus_t com_handler(uint8_t* data, uint32_t len)
 	return status;
 }
 
-ComStatus_t com_read_encoder_service()
+static ComStatus_t com_read_encoder_service()
 {
-  /* Important function */
-  uint32_t prim;
-
-  /* Do some stuff here which can be interrupted */
 	int8_t data[3];
-
 	data[0] = COM_SERVICE_READ_ENCODER;
-
-  /* Read PRIMASK register, check interrupt status before you disable them */
-  /* Returns 0 if they are enabled, or non-zero if disabled */
-  prim = __get_PRIMASK();
-
-  /* Disable interrupts */
-  __disable_irq();
-
-  /* Do some stuff here which can not be interrupted */
 	data[1] = pid_loop_left.encoder.delta_count;
 	data[2] = pid_loop_right.encoder.delta_count;
 
-  /* Enable interrupts back */
-  if (!prim) {
-      __enable_irq();
-  }
-
-  /* Do some stuff here which can be interrupted */
 	uint8_t result = CDC_Transmit_FS((uint8_t*)&data, sizeof(data));
 
 	if(result == USBD_OK)
@@ -58,10 +54,10 @@ ComStatus_t com_read_encoder_service()
 	return COM_STATUS_ERR;
 }
 
-ComStatus_t com_write_velocity_service(uint8_t* data)
+static ComStatus_t com_write_velocity_service(uint8_t* data)
 {
-	pid_loop_left.target_speed = (double)((int8_t)data[1]);
-	pid_loop_right.target_speed = (double)((int8_t)data[2]);
+	target_speeds[0] = (double)((int8_t)data[1]);
+	target_speeds[1] = (double)((int8_t)data[2]);
 
 	uint8_t response[1] = {COM_SERVICE_VELOCITY_WRITE};
 	uint8_t result = CDC_Transmit_FS(response, sizeof(response));
@@ -72,7 +68,7 @@ ComStatus_t com_write_velocity_service(uint8_t* data)
 	return COM_STATUS_ERR;
 }
 
-ComStatus_t com_out_of_service()
+static ComStatus_t com_out_of_service()
 {
 	uint8_t data[1] = {COM_SERVICE_NEGATIVE_RESPONE};
 
@@ -82,4 +78,10 @@ ComStatus_t com_out_of_service()
 		return COM_STATUS_OK;
 
 	return COM_STATUS_ERR;
+}
+
+void com_get_target_speeds(double* speeds)
+{
+	speeds[0] = target_speeds[0];
+	speeds[1] = target_speeds[1];
 }

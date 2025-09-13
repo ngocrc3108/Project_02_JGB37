@@ -21,9 +21,8 @@ typedef enum {
 	COM_STATUS_ERR,
 } ComStatus_t;
 
+void com_init();
 ComStatus_t com_handler(uint8_t* data, uint32_t len);
-ComStatus_t com_read_encoder_service();
-ComStatus_t com_write_velocity_service(uint8_t* data);
-ComStatus_t com_out_of_service();
+void com_get_target_speeds(double* speeds);
 
 #endif /* INC_COM_SERVICE_H_ */

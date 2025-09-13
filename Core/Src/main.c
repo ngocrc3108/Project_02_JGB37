@@ -25,6 +25,7 @@
 #include "encoder.h"
 #include "motor_driver.h"
 #include "motor_controller.h"
+#include "com_service.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -74,6 +75,7 @@ int main(void)
 {
 
   /* USER CODE BEGIN 1 */
+  double speed_buffer[2] = {0, 0};
 
   /* USER CODE END 1 */
 
@@ -100,17 +102,19 @@ int main(void)
   MX_TIM4_Init();
   MX_USB_DEVICE_Init();
   /* USER CODE BEGIN 2 */
+
+  /* set speeds buffer to zero */
+  com_init();
+
   //init left wheel
   motor_init(&pid_loop_left.motor, &htim4, &TIM4->CCR1, &TIM4->CCR2, TIM_CHANNEL_1, TIM_CHANNEL_2);
   encoder_init(&pid_loop_left.encoder, &htim2);
   pid_loop_init(&pid_loop_left);
-  pid_loop_set_speed(&pid_loop_left, 0);
 
   //init right wheel
   motor_init(&pid_loop_right.motor, &htim4, &TIM4->CCR3, &TIM4->CCR4, TIM_CHANNEL_3, TIM_CHANNEL_4);
   encoder_init(&pid_loop_right.encoder, &htim3);
   pid_loop_init(&pid_loop_right);
-  pid_loop_set_speed(&pid_loop_right, 0);
   
   /* USER CODE END 2 */
 
@@ -118,13 +122,30 @@ int main(void)
   /* USER CODE BEGIN WHILE */
   while (1)
   {
-  	//handle interrupt for left wheel
-  	encoder_interrupt_handler(&pid_loop_left.encoder);
-  	pid_loop_handler(&pid_loop_left);
+    const uint32_t prim = __get_PRIMASK(); // interrupt enable/disable
+    const uint32_t control_register = __get_CONTROL(); // privilege status
 
-  	//handle interrupt for right wheel
-  	encoder_interrupt_handler(&pid_loop_right.encoder);
+    /* enable privileged mode and disable interrupts */
+    __set_CONTROL(control_register | (1 << 0));
+    __disable_irq();
+    
+    com_get_target_speeds(speed_buffer);
+    pid_loop_set_speed(&pid_loop_left, speed_buffer[0]);
+    pid_loop_set_speed(&pid_loop_right, speed_buffer[1]);
+
+    encoder_interrupt_handler(&pid_loop_left.encoder);
+    encoder_interrupt_handler(&pid_loop_right.encoder);
+  
+    /* enable interrupts back and restore control register */
+    if (!prim)
+    {
+      __enable_irq();
+    }
+    __set_CONTROL(control_register);
+
+  	pid_loop_handler(&pid_loop_left);
   	pid_loop_handler(&pid_loop_right);
+
   	HAL_Delay(1000 / 30);
     /* USER CODE END WHILE */
 
