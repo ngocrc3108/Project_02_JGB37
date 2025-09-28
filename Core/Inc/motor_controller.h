@@ -12,10 +12,6 @@
 #include "motor_driver.h"
 #include "pid.h"
 
-#define MAX_COUNT_PER_PID_CONTROL_LOOP	32
-#define PID_PARAMETER_P					3.3
-#define PID_PARAMETER_I					1.7
-#define PID_PARAMETER_D					0.01
 
 typedef struct {
 	double speed;
@@ -26,10 +22,21 @@ typedef struct {
 	motor_t motor;
 } PIDLoop_Typedef;
 
+typedef struct PIDLoop_Attr_t
+{
+	int max_count_per_loop;
+	int frequency;
+	double p;
+	double i;
+	double d;
+} PIDLoop_Attr_t;
+
 extern PIDLoop_Typedef pid_loop_left;
 extern PIDLoop_Typedef pid_loop_right;
 
 
+extern void pid_set_common_parameter(PIDLoop_Attr_t param);
+extern int pid_get_common_frequency();
 extern void pid_loop_init(PIDLoop_Typedef* loop_inst);
 extern void pid_loop_handler(PIDLoop_Typedef* loop_inst);
 extern void pid_loop_set_speed(PIDLoop_Typedef* loop_inst, double speed);

@@ -18,6 +18,7 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
+#include "cmsis_os.h"
 #include "usb_device.h"
 
 /* Private includes ----------------------------------------------------------*/
@@ -26,6 +27,10 @@
 #include "motor_driver.h"
 #include "motor_controller.h"
 #include "com_service.h"
+#include "FreeRTOS.h"
+#include "queue.h"
+#include "portmacro.h"
+#include "led_control.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -48,6 +53,13 @@ TIM_HandleTypeDef htim2;
 TIM_HandleTypeDef htim3;
 TIM_HandleTypeDef htim4;
 
+/* Definitions for defaultTask */
+osThreadId_t defaultTaskHandle;
+const osThreadAttr_t defaultTask_attributes = {
+  .name = "defaultTask",
+  .stack_size = 512 * 4,
+  .priority = (osPriority_t) osPriorityNormal,
+};
 /* USER CODE BEGIN PV */
 
 /* USER CODE END PV */
@@ -58,7 +70,10 @@ static void MX_GPIO_Init(void);
 static void MX_TIM2_Init(void);
 static void MX_TIM3_Init(void);
 static void MX_TIM4_Init(void);
+void StartDefaultTask(void *argument);
+
 /* USER CODE BEGIN PFP */
+static void PidLoopTask(void * argument);
 
 /* USER CODE END PFP */
 
@@ -75,7 +90,6 @@ int main(void)
 {
 
   /* USER CODE BEGIN 1 */
-  double speed_buffer[2] = {0, 0};
 
   /* USER CODE END 1 */
 
@@ -100,53 +114,50 @@ int main(void)
   MX_TIM2_Init();
   MX_TIM3_Init();
   MX_TIM4_Init();
-  MX_USB_DEVICE_Init();
   /* USER CODE BEGIN 2 */
 
-  /* set speeds buffer to zero */
-  com_init();
-
-  //init left wheel
-  motor_init(&pid_loop_left.motor, &htim4, &TIM4->CCR1, &TIM4->CCR2, TIM_CHANNEL_1, TIM_CHANNEL_2);
-  encoder_init(&pid_loop_left.encoder, &htim2);
-  pid_loop_init(&pid_loop_left);
-
-  //init right wheel
-  motor_init(&pid_loop_right.motor, &htim4, &TIM4->CCR3, &TIM4->CCR4, TIM_CHANNEL_3, TIM_CHANNEL_4);
-  encoder_init(&pid_loop_right.encoder, &htim3);
-  pid_loop_init(&pid_loop_right);
-  
   /* USER CODE END 2 */
+
+  /* Init scheduler */
+  osKernelInitialize();
+
+  /* USER CODE BEGIN RTOS_MUTEX */
+  /* add mutexes, ... */
+  /* USER CODE END RTOS_MUTEX */
+
+  /* USER CODE BEGIN RTOS_SEMAPHORES */
+  /* add semaphores, ... */
+  /* USER CODE END RTOS_SEMAPHORES */
+
+  /* USER CODE BEGIN RTOS_TIMERS */
+  /* start timers, add new ones, ... */
+  /* USER CODE END RTOS_TIMERS */
+
+  /* USER CODE BEGIN RTOS_QUEUES */
+  /* add queues, ... */
+  /* USER CODE END RTOS_QUEUES */
+
+  /* Create the thread(s) */
+  /* creation of defaultTask */
+  defaultTaskHandle = osThreadNew(StartDefaultTask, NULL, &defaultTask_attributes);
+
+  /* USER CODE BEGIN RTOS_THREADS */
+  /* add threads, ... */
+  /* USER CODE END RTOS_THREADS */
+
+  /* USER CODE BEGIN RTOS_EVENTS */
+  /* add events, ... */
+  /* USER CODE END RTOS_EVENTS */
+
+  /* Start scheduler */
+  osKernelStart();
+
+  /* We should never get here as control is now taken by the scheduler */
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
   while (1)
   {
-    const uint32_t prim = __get_PRIMASK(); // interrupt enable/disable
-    const uint32_t control_register = __get_CONTROL(); // privilege status
-
-    /* enable privileged mode and disable interrupts */
-    __set_CONTROL(control_register | (1 << 0));
-    __disable_irq();
-    
-    com_get_target_speeds(speed_buffer);
-    pid_loop_set_speed(&pid_loop_left, speed_buffer[0]);
-    pid_loop_set_speed(&pid_loop_right, speed_buffer[1]);
-
-    encoder_interrupt_handler(&pid_loop_left.encoder);
-    encoder_interrupt_handler(&pid_loop_right.encoder);
-  
-    /* enable interrupts back and restore control register */
-    if (!prim)
-    {
-      __enable_irq();
-    }
-    __set_CONTROL(control_register);
-
-  	pid_loop_handler(&pid_loop_left);
-  	pid_loop_handler(&pid_loop_right);
-
-  	HAL_Delay(1000 / 30);
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
@@ -376,24 +387,187 @@ static void MX_TIM4_Init(void)
   */
 static void MX_GPIO_Init(void)
 {
+  GPIO_InitTypeDef GPIO_InitStruct = {0};
 /* USER CODE BEGIN MX_GPIO_Init_1 */
 /* USER CODE END MX_GPIO_Init_1 */
 
   /* GPIO Ports Clock Enable */
+  __HAL_RCC_GPIOC_CLK_ENABLE();
   __HAL_RCC_GPIOD_CLK_ENABLE();
   __HAL_RCC_GPIOA_CLK_ENABLE();
   __HAL_RCC_GPIOB_CLK_ENABLE();
+
+  /*Configure GPIO pin Output Level */
+  HAL_GPIO_WritePin(BUILT_IN_LED_GPIO_Port, BUILT_IN_LED_Pin, GPIO_PIN_RESET);
+
+  /*Configure GPIO pin : BUILT_IN_LED_Pin */
+  GPIO_InitStruct.Pin = BUILT_IN_LED_Pin;
+  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
+  HAL_GPIO_Init(BUILT_IN_LED_GPIO_Port, &GPIO_InitStruct);
 
 /* USER CODE BEGIN MX_GPIO_Init_2 */
 /* USER CODE END MX_GPIO_Init_2 */
 }
 
 /* USER CODE BEGIN 4 */
-void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef* htim)
+static void PidLoopTask(void * argument)
 {
+  /* buffers to handle communication */
+  com_pid_target_speeds_t target_speed;
+  com_encoder_delta_counts_t delta_count;
+  
+  /* initialize the xLastWakeTime variable with the current time */
+  TickType_t xLastWakeTime = xTaskGetTickCount();
+  const TickType_t duration = (1000 / pid_get_common_frequency()) / portTICK_PERIOD_MS;
+  
+  /* Infinite loop */
+  for(;;)
+  {
+    /* check whether the speeds need to be updated */
+    if(pdTRUE == xQueueReceive(com_pid_target_speeds_queue, &target_speed, 0))
+    {
+      pid_loop_set_speed(&pid_loop_left, target_speed.left);
+      pid_loop_set_speed(&pid_loop_right, target_speed.right);
+    }
 
+    /* protect these encoder calculations from interrupts */
+    portENTER_CRITICAL();
+    encoder_interrupt_handler(&pid_loop_left.encoder);
+    encoder_interrupt_handler(&pid_loop_right.encoder);
+
+    delta_count.left = pid_loop_left.encoder.delta_count;
+    delta_count.right = pid_loop_right.encoder.delta_count;
+    portEXIT_CRITICAL();
+
+    /* update encoders queue */
+    xQueueOverwrite(com_encoder_delta_counts_queue, &delta_count);
+
+    /* control motors */
+  	pid_loop_handler(&pid_loop_left);
+  	pid_loop_handler(&pid_loop_right);
+
+  	vTaskDelayUntil(&xLastWakeTime, duration);
+  }
+
+  vTaskDelete(NULL);
 }
 /* USER CODE END 4 */
+
+/* USER CODE BEGIN Header_StartDefaultTask */
+/**
+  * @brief  Function implementing the defaultTask thread.
+  * @param  argument: Not used
+  * @retval None
+  */
+/* USER CODE END Header_StartDefaultTask */
+void StartDefaultTask(void *argument)
+{
+  /* init code for USB_DEVICE */
+  MX_USB_DEVICE_Init();
+  /* USER CODE BEGIN 5 */
+
+  /* set speeds buffer to zero */
+  com_init();
+
+  led_control_init();
+
+  
+  com_system_state_t system_state = SYSTEM_STATE_RESET;
+  TaskHandle_t xPidTaskHandle = NULL;
+  
+  /* handle system state transitions */
+  do
+  {
+    if(SYSTEM_STATE_RESET == system_state)
+    {
+      /* remove pid task if there is one */
+      if(xPidTaskHandle != NULL)
+      {
+        vTaskDelete(xPidTaskHandle);
+        xPidTaskHandle = NULL;
+      }
+      
+      /* init motors and encoders */
+      motor_init(&pid_loop_right.motor, &htim4, &TIM4->CCR3, &TIM4->CCR4, TIM_CHANNEL_3, TIM_CHANNEL_4);
+      encoder_init(&pid_loop_right.encoder, &htim3);
+    
+      motor_init(&pid_loop_left.motor, &htim4, &TIM4->CCR1, &TIM4->CCR2, TIM_CHANNEL_1, TIM_CHANNEL_2);
+      encoder_init(&pid_loop_left.encoder, &htim2);
+
+      /* stop the motors */
+      motor_move_operate(&pid_loop_left.motor, 0);
+      motor_move_operate(&pid_loop_right.motor, 0);
+
+      /* set default parameter for pid control */
+      PIDLoop_Attr_t pid_parameter = {
+        .frequency = 50,
+        .max_count_per_loop = 32,
+        .p = 3.3,
+        .i = 1.7,
+        .d = 0.01,
+      };
+
+      /* pid_set_common_parameter may also be called in isr, so it needs isr protection when called in tasks */
+      portENTER_CRITICAL();
+      pid_set_common_parameter(pid_parameter);
+      portEXIT_CRITICAL();
+    }
+    else if(SYSTEM_STATE_RUNNING == system_state)
+    {
+      /* init pids */
+      pid_loop_init(&pid_loop_left);
+      pid_loop_init(&pid_loop_right);
+
+      /* Create pid handle task if there is not one already */
+      if(xPidTaskHandle == NULL)
+      {
+        BaseType_t ret = xTaskCreate(
+          PidLoopTask,                /* Function that implements the task. */
+          "PidLoopTask",              /* Text name for the task. */
+          512,                        /* Stack size in words, not bytes. */
+          NULL,                       /* Parameter passed into the task. */
+          24,                         /* Priority at which the task is created. */
+          &xPidTaskHandle);           /* Used to pass out the created task's handle. */
+  
+        if(pdPASS != ret)
+        {
+          break;
+        }
+      }
+    }
+    /* should not get here! */
+    else
+    {
+      break;
+    }
+  } while(pdPASS == xQueueReceive(main_task_system_state, &system_state, portMAX_DELAY));
+
+  vTaskDelete(NULL);
+  /* USER CODE END 5 */
+}
+
+/**
+  * @brief  Period elapsed callback in non blocking mode
+  * @note   This function is called  when TIM1 interrupt took place, inside
+  * HAL_TIM_IRQHandler(). It makes a direct call to HAL_IncTick() to increment
+  * a global variable "uwTick" used as application time base.
+  * @param  htim : TIM handle
+  * @retval None
+  */
+void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
+{
+  /* USER CODE BEGIN Callback 0 */
+
+  /* USER CODE END Callback 0 */
+  if (htim->Instance == TIM1) {
+    HAL_IncTick();
+  }
+  /* USER CODE BEGIN Callback 1 */
+
+  /* USER CODE END Callback 1 */
+}
 
 /**
   * @brief  This function is executed in case of error occurrence.
